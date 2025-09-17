@@ -1,0 +1,47 @@
+# CareAI NLU Pipeline - Python Dependencies
+
+# Web Framework
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+
+# LangChain & AI
+langchain==0.0.335
+langchain-community==0.0.8
+langchain-openai==0.0.2
+openai>=1.6.1
+tiktoken
+
+# Vector Database & Embeddings
+faiss-cpu
+chromadb
+
+# Data Processing - usando versões pré-compiladas para Windows
+pandas
+numpy
+pydantic==2.5.0
+
+# Observability & Monitoring
+prometheus-client
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-instrumentation-fastapi
+
+# Utilities
+python-dotenv
+aiofiles
+httpx
+
+# Audio Processing & Whisper
+python-multipart  # Para upload de arquivos
+pydub  # Processamento de áudio
+python-magic  # Detecção de tipo de arquivo
+
+# Development
+pytest
+pytest-asyncio
+black
+ruff
+mypy
+
+# Production
+gunicorn 

@@ -1,0 +1,35 @@
+{
+  "name": "careai-sst-infra",
+  "version": "1.0.0",
+  "description": "CareAI Infrastructure as Code with SST",
+  "main": "sst.config.ts",
+  "scripts": {
+    "dev": "sst dev",
+    "build": "sst build",
+    "deploy": "sst deploy",
+    "remove": "sst remove",
+    "console": "sst console",
+    "typecheck": "tsc --noEmit",
+    "diff": "sst diff"
+  },
+  "keywords": [
+    "sst",
+    "aws",
+    "infrastructure",
+    "careai"
+  ],
+  "author": "CareAI Team",
+  "license": "MIT",
+  "dependencies": {
+    "sst": "^2.41.0",
+    "aws-cdk-lib": "^2.108.0",
+    "constructs": "^10.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

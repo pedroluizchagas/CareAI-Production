@@ -1,0 +1,38 @@
+# Dockerfile para desenvolvimento - Chat Gateway com Action Executors
+FROM golang:1.21-alpine AS development
+
+# Install development dependencies
+RUN apk update && apk add --no-cache \
+    git \
+    ca-certificates \
+    curl \
+    wget \
+    build-base \
+    && rm -rf /var/cache/apk/*
+
+# Set working directory
+WORKDIR /app
+
+# Configure Go environment
+ENV CGO_ENABLED=0 \
+    GOOS=linux \
+    GOARCH=amd64 \
+    GOPROXY=https://proxy.golang.org,https://goproxy.io,direct
+
+# Copy go mod files first for better caching
+COPY go.mod go.sum ./
+
+# Download dependencies
+RUN go mod download
+
+# Copy source code
+COPY . .
+
+# Build binary
+RUN go build -o chat-gateway .
+
+# Expose port
+EXPOSE 4000
+
+# Run the application
+CMD ["./chat-gateway"] 
