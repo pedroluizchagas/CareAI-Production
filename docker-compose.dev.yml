@@ -1,0 +1,416 @@
+# CareAI Platform - Docker Compose para Desenvolvimento Local
+# Versão 2.1 - Completo com Frontend + Backend integrados
+# Todos os serviços para desenvolvimento local completo
+
+services:
+  # =====================================
+  # CORE DEVELOPMENT SERVICES
+  # =====================================
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: careai-postgres
+    environment:
+      POSTGRES_DB: careai_dev
+      POSTGRES_USER: careai
+      POSTGRES_PASSWORD: careai_dev_password
+      POSTGRES_INITDB_ARGS: '--encoding=UTF-8 --lc-collate=C --lc-ctype=C'
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./services/database/migrations:/migrations
+      - ./services/database/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U careai -d careai_dev']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - careai-network
+    restart: unless-stopped
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: careai-redis
+    command: redis-server --requirepass careai_dev_redis
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - careai-network
+    restart: unless-stopped
+
+  # =====================================
+  # MAIN APPLICATION SERVICES
+  # =====================================
+
+  # API Gateway (Go) - Serviço principal
+  api-gateway:
+    build:
+      context: ./services/api-gateway
+      dockerfile: Dockerfile.robust
+    container_name: careai-api-gateway
+    ports:
+      - '8080:8080'
+    environment:
+      - PORT=8080
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgres://careai:careai_dev_password@postgres:5432/careai_dev?sslmode=disable
+      - JWT_SECRET=careai_dev_jwt_secret_very_secure_key_2024
+      - NLU_SERVICE_URL=http://nlu-pipeline:8000
+      - CHAT_SERVICE_URL=http://chat-gateway:4000
+      - LOG_LEVEL=debug
+      # Stripe Configuration
+      - STRIPE_PUBLISHABLE_KEY=${STRIPE_PUBLISHABLE_KEY:-pk_test_placeholder}
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-sk_test_placeholder}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-whsec_placeholder}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # Volume removido para não sobrescrever o binário compilado
+    # volumes:
+    #   - ./services/api-gateway:/app
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'wget',
+          '--no-verbose',
+          '--tries=1',
+          '--spider',
+          'http://localhost:8080/health',
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - careai-network
+    restart: unless-stopped
+
+  # Frontend Web App (Next.js)
+  web-app:
+    build:
+      context: ./web-mobile/web-app
+      dockerfile: Dockerfile
+      target: development
+    container_name: careai-web-app
+    ports:
+      - '3000:3000'
+    environment:
+      - NODE_ENV=development
+      - NEXT_PUBLIC_API_BASE_URL=http://localhost:8080
+      - NEXT_PUBLIC_DEBUG_API=true
+      - NEXT_PUBLIC_ENABLE_HTTP_REPOSITORIES=true
+      - NEXT_PUBLIC_ENABLE_REAL_TIME_CHAT=false
+      - NEXT_PUBLIC_VALIDATE_TOKEN_ON_STARTUP=false
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    volumes:
+      - ./web-mobile/web-app:/app
+      - /app/node_modules
+      - /app/.next
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:3000/']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - careai-network
+    restart: unless-stopped
+
+  # Mobile App (React Native + Expo)
+  mobile-app:
+    build:
+      context: ./web-mobile/mobile-app
+      dockerfile: Dockerfile.dev
+      target: development
+    container_name: careai-mobile-app
+    ports:
+      - '8081:8081'   # Expo Dev Server
+      - '19000:19000' # Expo DevTools
+      - '19001:19001' # Expo Tunnel
+      - '19002:19002' # Expo Metro
+    environment:
+      - NODE_ENV=development
+      - EXPO_DEVTOOLS_LISTEN_ADDRESS=0.0.0.0
+      - REACT_NATIVE_PACKAGER_HOSTNAME=0.0.0.0
+      - EXPO_DEBUG=true
+      # API Configuration
+      - API_BASE_URL=http://host.docker.internal:8080/api
+      - ENABLE_FLIPPER=false
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    volumes:
+      - ./web-mobile/mobile-app:/app
+      - /app/node_modules
+      - /app/.expo
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:19000/']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - careai-network
+    restart: unless-stopped
+    profiles:
+      - mobile
+
+  # NLU Pipeline (Python) - Opcional
+  nlu-pipeline:
+    build:
+      context: ./services/nlu-pipeline
+      dockerfile: Dockerfile
+    container_name: careai-nlu-pipeline
+    ports:
+      - '8000:8000'
+    environment:
+      - PORT=8000
+      - NODE_ENV=development
+      - DATABASE_URL=postgresql://careai:careai_dev_password@postgres:5432/careai_dev
+      - REDIS_URL=redis://:careai_dev_redis@redis:6379
+      - LOG_LEVEL=debug
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - ENABLE_WHISPER=true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/nlu-pipeline:/app
+      - /app/__pycache__
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:8000/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - careai-network
+    restart: unless-stopped
+    profiles:
+      - ai-services
+
+  # Chat Gateway (Go) - Com Action Executors
+  chat-gateway:
+    build:
+      context: ./services/chat-gateway
+      dockerfile: Dockerfile.dev
+    container_name: careai-chat-gateway
+    ports:
+      - '4000:4000'
+    environment:
+      - PORT=4000
+      - ENVIRONMENT=development
+      - DATABASE_URL=postgresql://careai:careai_dev_password@postgres:5432/careai_dev
+      - REDIS_URL=redis://:careai_dev_redis@redis:6379
+      - LOG_LEVEL=debug
+      - JWT_SECRET=careai_dev_jwt_secret_very_secure_key_2024
+      - CORS_ORIGINS=http://localhost:3000,http://localhost:3001
+      - NLU_SERVICE_URL=http://nlu-pipeline:8000
+      - API_GATEWAY_URL=http://api-gateway:8080
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api-gateway:
+        condition: service_healthy
+    volumes:
+      - ./services/chat-gateway:/app
+    healthcheck:
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://localhost:4000/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - careai-network
+    restart: unless-stopped
+    profiles:
+      - ai-services
+
+  # =====================================
+  # DEVELOPMENT TOOLS
+  # =====================================
+
+  # Adminer (Database management)
+  adminer:
+    image: adminer:latest
+    container_name: careai-adminer
+    ports:
+      - '8888:8080'
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+      ADMINER_DESIGN: 'hydra'
+    networks:
+      - careai-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - tools
+
+  # Redis Commander (Redis management)
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: careai-redis-commander
+    environment:
+      REDIS_HOSTS: local:redis:6379:0:careai_dev_redis
+      HTTP_USER: admin
+      HTTP_PASSWORD: admin
+    ports:
+      - '8082:8081'
+    networks:
+      - careai-network
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - tools
+
+  # =====================================
+  # MONITORING (OPCIONAL)
+  # =====================================
+
+  # Prometheus (Metrics)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: careai-prometheus
+    ports:
+      - '9090:9090'
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=7d'
+      - '--web.enable-lifecycle'
+    networks:
+      - careai-network
+    restart: unless-stopped
+    profiles:
+      - monitoring
+
+  # Grafana (Dashboards)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: careai-grafana
+    ports:
+      - '3001:3000'
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: false
+      GF_INSTALL_PLUGINS: grafana-clock-panel,grafana-simple-json-datasource
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - careai-network
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    profiles:
+      - monitoring
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+
+networks:
+  careai-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+# =====================================
+# GUIA DE USO - PROFILES
+# =====================================
+#
+# 🚀 BÁSICO (Web + Backend + DB):
+#   docker-compose -f docker-compose.dev.yml up -d
+#   - Inclui: postgres, redis, api-gateway, web-app
+#   - Acesso: http://localhost:3000 (Web App)
+#   - API: http://localhost:8080 (Backend)
+#
+# 📱 COM MOBILE APP:
+#   docker-compose -f docker-compose.dev.yml --profile mobile up -d
+#   - Inclui tudo acima + mobile-app (React Native + Expo)
+#   - Expo DevTools: http://localhost:19000
+#   - Metro Bundler: http://localhost:8081
+#   - Para conectar dispositivo: usar IP da máquina host
+#
+# 🛠️ COM FERRAMENTAS DE DEV:
+#   docker-compose -f docker-compose.dev.yml --profile tools up -d
+#   - Inclui básico + Adminer + Redis Commander
+#   - Adminer: http://localhost:8888
+#   - Redis Commander: http://localhost:8082
+#
+# 🤖 COM SERVIÇOS DE IA:
+#   docker-compose -f docker-compose.dev.yml --profile ai-services up -d
+#   - Inclui básico + NLU Pipeline + Chat Gateway
+#   - Requer: OPENAI_API_KEY ou GROQ_API_KEY
+#
+# 📊 COM MONITORAMENTO:
+#   docker-compose -f docker-compose.dev.yml --profile monitoring up -d
+#   - Inclui básico + Prometheus + Grafana
+#   - Prometheus: http://localhost:9090
+#   - Grafana: http://localhost:3001
+#
+# 🔧 DESENVOLVIMENTO COMPLETO:
+#   docker-compose -f docker-compose.dev.yml --profile mobile --profile tools up -d
+#   - Web + Mobile + Ferramentas de desenvolvimento
+#
+# 🚀 PRODUÇÃO COMPLETA:
+#   docker-compose -f docker-compose.dev.yml --profile mobile --profile tools --profile ai-services --profile monitoring up -d
+#
+# ⏹️ PARAR TUDO:
+#   docker-compose -f docker-compose.dev.yml --profile mobile --profile tools --profile ai-services --profile monitoring down
+#
+# =====================================
+# COMANDOS ÚTEIS PARA MOBILE
+# =====================================
+#
+# 📱 CONECTAR DISPOSITIVO FÍSICO:
+#   1. Instalar Expo Go no dispositivo
+#   2. Conectar na mesma rede Wi-Fi
+#   3. Acessar http://SEU_IP:19000 no navegador
+#   4. Escanear QR Code com Expo Go
+#
+# 🔧 RESETAR CACHE DO EXPO:
+#   docker-compose -f docker-compose.dev.yml exec mobile-app npx expo r -c
+#
+# 📦 INSTALAR DEPENDÊNCIAS:
+#   docker-compose -f docker-compose.dev.yml exec mobile-app npm install
+#
+# 🏗️ REBUILD MOBILE APP:
+#   docker-compose -f docker-compose.dev.yml build mobile-app

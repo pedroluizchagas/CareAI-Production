@@ -1,0 +1,121 @@
+# CareAI Platform - Docker Compose para Testes
+version: '3.8'
+
+services:
+  # PostgreSQL para testes
+  postgres-test:
+    image: postgres:15-alpine
+    container_name: careai-postgres-test
+    environment:
+      POSTGRES_DB: careai_test
+      POSTGRES_USER: careai_test
+      POSTGRES_PASSWORD: careai_test_password
+    volumes:
+      - ./services/database/migrations:/migrations
+      - ./services/database/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U careai_test -d careai_test']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - test-network
+
+  # Redis para testes
+  redis-test:
+    image: redis:7-alpine
+    container_name: careai-redis-test
+    command: redis-server --requirepass careai_test_redis
+    healthcheck:
+      test: ['CMD', 'redis-cli', '--raw', 'incr', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - test-network
+
+  # Chat Gateway - Tests
+  chat-gateway-test:
+    build:
+      context: ./services/chat-gateway
+      dockerfile: Dockerfile
+    container_name: careai-chat-gateway-test
+    environment:
+      ENVIRONMENT: test
+      LOG_LEVEL: debug
+      PORT: 4000
+      DATABASE_HOST: postgres-test
+      DATABASE_PORT: 5432
+      DATABASE_NAME: careai_test
+      DATABASE_USER: careai_test
+      DATABASE_PASSWORD: careai_test_password
+      REDIS_HOST: redis-test
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: careai_test_redis
+      JWT_SECRET: test_jwt_secret
+      NLU_ENDPOINT: http://nlu-pipeline-test:8000
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+      nlu-pipeline-test:
+        condition: service_healthy
+    networks:
+      - test-network
+    command: ['go', 'test', './...', '-v']
+
+  # NLU Pipeline - Tests
+  nlu-pipeline-test:
+    build:
+      context: ./services/nlu-pipeline
+      dockerfile: Dockerfile
+    container_name: careai-nlu-pipeline-test
+    environment:
+      ENVIRONMENT: test
+      LOG_LEVEL: debug
+      OPENAI_API_KEY: sk-test-key
+      REDIS_HOST: redis-test
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: careai_test_redis
+    depends_on:
+      redis-test:
+        condition: service_healthy
+    networks:
+      - test-network
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:8000/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    command: ['python', '-m', 'pytest', '/app/tests/', '-v']
+
+  # Integration Tests
+  integration-tests:
+    build:
+      context: ./tests
+      dockerfile: Dockerfile
+    container_name: careai-integration-tests
+    environment:
+      CHAT_GATEWAY_URL: http://chat-gateway-test:4000
+      NLU_PIPELINE_URL: http://nlu-pipeline-test:8000
+      DATABASE_HOST: postgres-test
+      DATABASE_PORT: 5432
+      DATABASE_NAME: careai_test
+      DATABASE_USER: careai_test
+      DATABASE_PASSWORD: careai_test_password
+    depends_on:
+      - chat-gateway-test
+      - nlu-pipeline-test
+    networks:
+      - test-network
+    volumes:
+      - ./test-results:/app/results
+
+networks:
+  test-network:
+    driver: bridge
+
+volumes:
+  test-results:
+    driver: local
